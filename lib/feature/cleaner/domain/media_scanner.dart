@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
+import 'package:photo_manager/photo_manager.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 import '../domain/media_file_entity.dart';
@@ -63,10 +64,14 @@ class MediaScanner {
       for (var file in batchFiles) {
         if (file.isImage) {
           try {
-            final imageFile = await file.entity.file;
-            if (imageFile != null) {
-              final bytes = await imageFile.readAsBytes();
-              final hash = await compute(_calculateSimpleHash, bytes);
+            // Используем thumbnailDataWithSize вместо полного файла
+            // Это быстрее и не создает временных файлов
+            final thumbnailBytes = await file.entity.thumbnailDataWithSize(
+              const ThumbnailSize(200, 200),
+            );
+
+            if (thumbnailBytes != null) {
+              final hash = await compute(_calculateSimpleHash, thumbnailBytes);
               imageHashes[file.entity.id] = hash;
             }
           } catch (e) {
@@ -206,10 +211,14 @@ class MediaScanner {
           if (!file.isImage) return null;
 
           try {
-            final imageFile = await file.entity.file;
-            if (imageFile != null) {
-              final bytes = await imageFile.readAsBytes();
-              final isBlurry = await compute(_isImageBlurry, bytes);
+            // Используем thumbnailDataWithSize вместо полного файла
+            // Используем 320x320 для анализа размытости (достаточно для Laplacian)
+            final thumbnailBytes = await file.entity.thumbnailDataWithSize(
+              const ThumbnailSize(320, 320),
+            );
+
+            if (thumbnailBytes != null) {
+              final isBlurry = await compute(_isImageBlurry, thumbnailBytes);
 
               if (isBlurry) {
                 return file.copyWith(category: 'blurry');
@@ -236,22 +245,11 @@ class MediaScanner {
   // Оптимизированный метод оценки размытости изображения
   static Future<bool> _isImageBlurry(Uint8List bytes) async {
     try {
-      // Декодируем изображение
-      final rawImage = img.decodeImage(bytes);
-      if (rawImage == null) return false;
+      // Декодируем изображение (уже thumbnail 320x320)
+      final image = img.decodeImage(bytes);
+      if (image == null) return false;
 
-      // Сильно уменьшаем для анализа - максимум 320px по большей стороне
-      int targetWidth, targetHeight;
-      if (rawImage.width > rawImage.height) {
-        targetWidth = 320;
-        targetHeight = (rawImage.height * (320 / rawImage.width)).round();
-      } else {
-        targetHeight = 320;
-        targetWidth = (rawImage.width * (320 / rawImage.height)).round();
-      }
-
-      final image = img.copyResize(rawImage, width: targetWidth, height: targetHeight);
-
+      // Преобразуем в оттенки серого
       final gray = img.grayscale(image);
 
       // Используем алгоритм Лапласиана для оценки резкости
